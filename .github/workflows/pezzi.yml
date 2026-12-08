@@ -80,7 +80,7 @@ jobs:
             if [ "$n" != "$(echo $ANIMS | wc -w)" ]; then echo "MANCA $p ($n)"; continue; fi
             rm -rf tmp && mkdir tmp && cp -r pezzi/pz__${p}__* tmp/
             python3 blender/unisci.py tmp "unito-$p"
-            blender -b --python blender/completa/impacchetta.py -- "$PWD/unito-$p" "$PWD/fogli" "$FIGURA-$p" > imp.log 2>&1 || { tail -40 imp.log; echo "ERRORE $p"; continue; }
+            blender -b --python-exit-code 1 --python blender/completa/impacchetta.py -- "$PWD/unito-$p" "$PWD/fogli" "$FIGURA-$p" > imp.log 2>&1 || { tail -40 imp.log; echo "ERRORE $p"; continue; }
             echo "PRONTO $p"
           done
           ls fogli

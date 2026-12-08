@@ -36,8 +36,13 @@ for an, v, i in fotogrammi:
     strati = {st: leggi(f'{src}/{an}-{v}-{i:02d}-{st}.png') for st in D['strati']}
     alfa = sum(s[..., 3] for s in strati.values())
     ys, xs = np.nonzero(alfa > 0.004)
-    x0, x1 = max(0, xs.min() - MARGINE), min(W, xs.max() + 1 + MARGINE)
-    y0, y1 = max(0, ys.min() - MARGINE), min(H, ys.max() + 1 + MARGINE)
+    if xs.size:
+        x0, x1 = max(0, xs.min() - MARGINE), min(W, xs.max() + 1 + MARGINE)
+        y0, y1 = max(0, ys.min() - MARGINE), min(H, ys.max() + 1 + MARGINE)
+    else:
+        # il pezzo non si vede da qui (la cravatta da dietro): un pixel trasparente sul punto a terra
+        ax, ay = min(W - 1, int(D['ancora'][0])), min(H - 1, int(D['ancora'][1]))
+        x0, x1, y0, y1 = ax, ax + 1, ay, ay + 1
     px[(an, v, i)] = {st: s[y0:y1, x0:x1] for st, s in strati.items()}
     rett.append([(an, v, i), int(x0), int(y0), int(x1 - x0), int(y1 - y0)])
 
