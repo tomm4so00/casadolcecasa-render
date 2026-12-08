@@ -145,10 +145,11 @@ if PEZZO:
         import espressioni
         umore = PEZZO.split('-', 1)[1]
         espressioni.applica(corpo, viso_, umore)
-        espressioni.solo_testa(corpo)
         rossore = umore == 'imbarazzato'
         if rossore:
+            # prima di tagliare via il corpo: la testa si misura sul corpo intero
             espressioni.guance(corpo)
+        espressioni.solo_testa(corpo)
         for m_ in corpo.data.materials:
             solo_in(m_, 'labbra' if m_.name.endswith('.lips') else 'corpo')
             if rossore and not m_.name.endswith('.lips'):

@@ -193,6 +193,28 @@ def infittisci(o, tagli=1):
     o.data.update()
 
 
+def pelle(corpo):
+    """Le posizioni vere dei vertici del corpo (nel mondo): con le deformazioni della corporatura
+    (shape key di MakeHuman), a maschere spente. v.co da solo è il corpo base di MakeHuman, che ha
+    altre misure: le zone calcolate lì finivano altrove (le guance sulla fronte)."""
+    mk = [m for m in corpo.modifiers if m.type == 'MASK']
+    vecchi = [m.show_viewport for m in mk]
+    for m in mk:
+        m.show_viewport = False
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = corpo.evaluated_get(dg)
+    me = ev.to_mesh()
+    mw = corpo.matrix_world
+    pts = [mw @ v.co for v in me.vertices]
+    ev.to_mesh_clear()
+    for m, v in zip(mk, vecchi):
+        m.show_viewport = v
+    bpy.context.view_layer.update()
+    assert len(pts) == len(corpo.data.vertices)
+    return pts
+
+
 def ripara_maschera(corpo, gruppo, objs, d=1.6, dove=None):
     """Dopo aver tagliato un capo (maniche, buchi) la pelle torna visibile dove il capo non c'è più:
     resta nascosta solo vicino ai vertici rimasti."""
@@ -204,13 +226,13 @@ def ripara_maschera(corpo, gruppo, objs, d=1.6, dove=None):
     for i, p in enumerate(pts):
         kd.insert(p, i)
     kd.balance()
-    mw = corpo.matrix_world
+    pp = pelle(corpo)
     via = []
     for v in corpo.data.vertices:
         if any(x.group == g.index and x.weight > 0 for x in v.groups):
-            if dove is not None and not dove(mw @ v.co):
+            if dove is not None and not dove(pp[v.index]):
                 continue
-            _, _, dist = kd.find(mw @ v.co)
+            _, _, dist = kd.find(pp[v.index])
             if dist is None or dist > d:
                 via.append(v.index)
     g.remove(via)
@@ -220,8 +242,8 @@ def nascondi(corpo, gruppo, dove):
     """Aggiunge alla maschera del capo la pelle dove(p) (posa di partenza): sotto le gonne e i
     leggings le gambe non devono bucare la stoffa."""
     g = corpo.vertex_groups.get(gruppo) or corpo.vertex_groups.new(name=gruppo)
-    mw = corpo.matrix_world
-    g.add([v.index for v in corpo.data.vertices if dove(mw @ v.co)], 1.0, 'REPLACE')
+    pp = pelle(corpo)
+    g.add([i for i, p in enumerate(pp) if dove(p)], 1.0, 'REPLACE')
 
 
 def pesi_da(o, sorgente):
