@@ -22,7 +22,12 @@ echo "GIRO $RUN: https://github.com/tomm4so00/casadolcecasa-render/actions/runs/
 "$GH" run watch "$RUN" --interval 30 > /dev/null || true
 D=pezzi-$FIG-$RUN
 rm -rf "$D"
-"$GH" run download "$RUN" -n "pezzi-$FIG" -D "$D"
+# GitHub a volte rifiuta lo scaricamento (503, troppo traffico): si riprova, il giro è già reso
+for t in 1 2 3 4 5; do
+  "$GH" run download "$RUN" -n "pezzi-$FIG" -D "$D" && break
+  [ $t = 5 ] && exit 1
+  echo "scaricamento rifiutato, riprovo fra $((t * 5)) minuti"; sleep $((t * 300))
+done
 P="$GIOCO/public/corpo-blender/pezzi"
 mkdir -p "$P"
 for f in "$D"/*.png; do

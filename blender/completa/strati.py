@@ -153,7 +153,7 @@ if PEZZO:
         for m_ in corpo.data.materials:
             solo_in(m_, 'labbra' if m_.name.endswith('.lips') else 'corpo')
             if rossore and not m_.name.endswith('.lips'):
-                # le guance rosse sono uno strato a parte (colore dal gioco), bucato nella pelle
+                # le guance rosse sono uno strato a parte (colore dal gioco) che si posa sopra la pelle
                 nt = m_.node_tree
                 at = nt.nodes.new('ShaderNodeAttribute')
                 at.attribute_name = 'motivo'
@@ -514,7 +514,7 @@ for nome, (az, n, versi, ciclo) in ANIM.items():
                     if m_.node_tree and 'NASCOSTO' in m_.node_tree.nodes:
                         m_.node_tree.nodes['NASCOSTO'].outputs[0].default_value = 0.0 if m_.get('solo') == st else 1.0
                     if m_.node_tree and 'GUANCE' in m_.node_tree.nodes:
-                        m_.node_tree.nodes['GUANCE'].outputs[0].default_value = 0.0 if st == 'guance' else 1.0
+                        m_.node_tree.nodes['GUANCE'].outputs[0].default_value = 0.0 if st in ('guance', 'corpo') else 1.0  # la pelle resta intera sotto il rossore
                     if m_.node_tree and 'STRATO' in m_.node_tree.nodes:
                         m_.node_tree.nodes['STRATO'].outputs[0].default_value = 1.0 if st == 'b' else 0.0
                 rendi(f'{OUT}/{nome}-{alfa}-{i:02d}-{st}.png')

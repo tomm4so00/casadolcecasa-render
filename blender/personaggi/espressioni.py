@@ -103,7 +103,9 @@ def guance(corpo):
     vals = []
     for p in capi.pelle(corpo):
         u = (p - T.c)
-        dx = (abs(u.x) - 0.48 * T.r.x) / (0.4 * T.r.x)
-        dz = (u.z + 0.15 * T.r.z) / (0.24 * T.r.z)
-        vals.append(1.0 if u.y < -0.45 * T.r.y and dx * dx + dz * dz < 1 else 0.0)
+        # sotto gli zigomi e lontano dagli occhi; sfumata verso il bordo, non una macchia piena
+        dx = (abs(u.x) - 0.46 * T.r.x) / (0.28 * T.r.x)
+        dz = (u.z + 0.3 * T.r.z) / (0.16 * T.r.z)
+        d2 = dx * dx + dz * dz
+        vals.append(max(0.0, 1.0 - d2) ** 1.5 if u.y < -0.45 * T.r.y else 0.0)
     a.data.foreach_set('value', vals)
