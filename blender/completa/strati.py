@@ -418,6 +418,10 @@ for nome, (az, n, versi, ciclo) in ANIM.items():
             for st, objs in STRATI.items():
                 for o in tutti:
                     o.is_holdout = o not in objs
+                # i capi a disegni: nello strato 'b' si buca il colore di fondo, negli altri il disegno
+                for m_ in bpy.data.materials:
+                    if m_.node_tree and 'STRATO' in m_.node_tree.nodes:
+                        m_.node_tree.nodes['STRATO'].outputs[0].default_value = 1.0 if st == 'b' else 0.0
                 rendi(f'{OUT}/{nome}-{alfa}-{i:02d}-{st}.png')
                 n_rese += 1
         print('FATTO', nome, alfa, n_rese, round(time.time() - t0))
