@@ -26,6 +26,14 @@ os.makedirs(OUT, exist_ok=True)
 
 S = 3.2  # pixel per unità del gioco: il doppio della scala del telefono (1,6)
 LARG, ALT = 176, 272
+# i pezzi della testa (corpo col viso, capelli, cappelli, occhiali) più fitti: il viso deve leggersi
+# bene anche sui telefoni con lo schermo denso (le espressioni)
+_P = os.environ.get('PEZZO') or ''
+if os.environ.get('S'):
+    S = float(os.environ['S'])
+elif _P == 'corpo' or _P.split('-')[0] in ('capelli', 'hat', 'glasses', 'viso'):
+    S = 5.6
+LARG, ALT = int(round(LARG * S / 3.2)), int(round(ALT * S / 3.2))
 GENERE = os.environ.get('GENERE', 'femmina')
 # caschetto per la donna (finisce al mento, segue la testa senza simulare le ciocche), corti per l'uomo
 CAPELLI = int(os.environ.get('CAPELLI', '6' if GENERE == 'femmina' else '0'))
@@ -57,6 +65,14 @@ if MOTORE != 'CYCLES':
     s.eevee.taa_render_samples = 16
 s.render.use_freestyle = False
 s.render.use_persistent_data = True
+# una luce morbida da davanti (dalla parte della telecamera) solo sulla pelle e sul viso: dall'alto
+# il viso restava in ombra sotto la fronte
+_fill = bpy.data.lights.new('viso', 'SUN')
+_fill.energy = float(os.environ.get('LUCE_VISO', '2.2'))
+_fill.angle = math.radians(40)
+LUCE_VISO = bpy.data.objects.new('luce-viso', _fill)
+LUCE_VISO.rotation_euler = cam.rotation_euler.copy()
+s.collection.objects.link(LUCE_VISO)
 
 corpo, arm = mh.persona(GENERE)
 bpy.context.view_layer.update()
@@ -96,14 +112,74 @@ STRATI = {
     'scarpe': strati_v['scarpe'],
 }
 tutti = [o for v in STRATI.values() for o in v]
+# la luce del viso illumina solo pelle e occhi (collegamento delle luci di Cycles)
+_pelle = bpy.data.collections.new('pelle')
+for o_ in [corpo] + STRATI['viso']:
+    _pelle.objects.link(o_)
+LUCE_VISO.light_linking.receiver_collection = _pelle
+def solo_in(m, nome):
+    """Il materiale si vede solo nello strato `nome`; negli altri è bucato (Holdout)."""
+    nt = m.node_tree
+    out = next(n_ for n_ in nt.nodes if n_.bl_idname == 'ShaderNodeOutputMaterial')
+    sh = out.inputs['Surface'].links[0].from_socket
+    v = nt.nodes.new('ShaderNodeValue')
+    v.name = 'NASCOSTO'
+    ho = nt.nodes.new('ShaderNodeHoldout')
+    mx = nt.nodes.new('ShaderNodeMixShader')
+    nt.links.new(v.outputs[0], mx.inputs['Fac'])
+    nt.links.new(sh, mx.inputs[1])
+    nt.links.new(ho.outputs[0], mx.inputs[2])
+    nt.links.new(mx.outputs[0], out.inputs['Surface'])
+    m['solo'] = nome
+
+
 if PEZZO:
     import capi
 
     viso_ = STRATI['viso']
     maschere = [m for m in corpo.modifiers if m.type == 'MASK' and m.name.startswith('Delete.')]
     tenere = []
-    if PEZZO == 'corpo':
-        STRATI, fermi = {'corpo': [corpo], 'viso': viso_}, []
+    if PEZZO.startswith('viso-'):
+        # un umore del gioco (viso-felice…): la sola testa, con le unità di espressione MakeHuman;
+        # il gioco la mette sopra il corpo, sotto capelli e cappelli
+        import espressioni
+        umore = PEZZO.split('-', 1)[1]
+        espressioni.applica(corpo, viso_, umore)
+        espressioni.solo_testa(corpo)
+        rossore = umore == 'imbarazzato'
+        if rossore:
+            espressioni.guance(corpo)
+        for m_ in corpo.data.materials:
+            solo_in(m_, 'labbra' if m_.name.endswith('.lips') else 'corpo')
+            if rossore and not m_.name.endswith('.lips'):
+                # le guance rosse sono uno strato a parte (colore dal gioco), bucato nella pelle
+                nt = m_.node_tree
+                at = nt.nodes.new('ShaderNodeAttribute')
+                at.attribute_name = 'motivo'
+                mx = next(n_ for n_ in nt.nodes if n_.bl_idname == 'ShaderNodeMixShader' and n_.inputs['Fac'].links and n_.inputs['Fac'].links[0].from_node.name == 'NASCOSTO')
+                v_ = nt.nodes['NASCOSTO']
+                # nascosto = NASCOSTO per la pelle fuori dalle guance; nelle guance si vede solo nello strato «guance»
+                g_ = nt.nodes.new('ShaderNodeValue')
+                g_.name = 'GUANCE'
+                sel = nt.nodes.new('ShaderNodeMix')
+                sel.data_type = 'FLOAT'
+                nt.links.new(at.outputs['Fac'], sel.inputs['Factor'])
+                nt.links.new(v_.outputs[0], sel.inputs['A'])
+                nt.links.new(g_.outputs[0], sel.inputs['B'])
+                nt.links.new(sel.outputs['Result'], mx.inputs['Fac'])
+        sopr = [o_ for o_ in viso_ if 'eyebrow' in o_.name]
+        STRATI = {'corpo': [corpo], 'labbra': [corpo], 'sopracciglia': sopr, 'viso': [o_ for o_ in viso_ if o_ not in sopr]}
+        if rossore:
+            STRATI['guance'] = [corpo]
+        fermi = []
+    elif PEZZO == 'corpo':
+        # pelle, labbra (colore loro, dal gioco), sopracciglia (del colore dei capelli) e occhi:
+        # le labbra sono lo stesso oggetto della pelle, separate dal materiale Human.lips
+        for m_ in corpo.data.materials:
+            solo_in(m_, 'labbra' if m_.name.endswith('.lips') else 'corpo')
+        sopr = [o_ for o_ in viso_ if 'eyebrow' in o_.name]
+        STRATI = {'corpo': [corpo], 'labbra': [corpo], 'sopracciglia': sopr, 'viso': [o_ for o_ in viso_ if o_ not in sopr]}
+        fermi = []
     elif PEZZO.startswith('capelli-'):
         # i capelli dietro le spalle li nasconde la maglietta di partenza (aderente come quasi tutte)
         STRATI, fermi = {'capelli': capelli}, [corpo] + viso_ + strati_v['maglietta']
@@ -315,14 +391,28 @@ def dritto(osso, quanto):
     bpy.context.view_layer.update()
 
 
-def testa_dritta(quanto=0.85):
+MENTO = math.radians(float(os.environ.get('MENTO', '30')))
+_davanti_testa = None
+
+
+def testa_dritta(quanto=0.85, mento=None):
     """Le animazioni Quaternius tengono la testa china: dall'alto del gioco si vedeva solo la cima
     della testa, niente faccia. La testa torna quasi dritta (asse dell'osso verso l'alto), girata
     sempre dove guardava."""
+    global _davanti_testa
     pb_h = arm.pose.bones['head']
     mw = arm.matrix_world
+    if _davanti_testa is None:
+        # dove guarda il viso, nel riferimento dell'osso (a riposo MakeHuman guarda verso -Y)
+        _davanti_testa = (arm.data.bones['head'].matrix_local.to_3x3().inverted() @ Vector((0, -1, 0))).normalized()
     asse = (mw.to_3x3() @ (pb_h.matrix.to_3x3() @ Vector((0, 1, 0)))).normalized()
-    q = asse.rotation_difference(Vector((0, 0, 1)))
+    av = (mw.to_3x3() @ (pb_h.matrix.to_3x3() @ _davanti_testa))
+    av.z = 0
+    av = av.normalized() if av.length > 1e-6 else Vector((0, -1, 0))
+    # il mento un po' su: la telecamera del gioco guarda dall'alto, così il viso le va incontro
+    m = MENTO if mento is None else mento
+    su = (Vector((0, 0, 1)) * math.cos(m) - av * math.sin(m)).normalized()
+    q = asse.rotation_difference(su)
     q = Quaternion().slerp(q, quanto)
     inv = mw.to_3x3().inverted()
     R = (inv @ q.to_matrix() @ mw.to_3x3()).to_4x4()
@@ -420,6 +510,10 @@ for nome, (az, n, versi, ciclo) in ANIM.items():
                     o.is_holdout = o not in objs
                 # i capi a disegni: nello strato 'b' si buca il colore di fondo, negli altri il disegno
                 for m_ in bpy.data.materials:
+                    if m_.node_tree and 'NASCOSTO' in m_.node_tree.nodes:
+                        m_.node_tree.nodes['NASCOSTO'].outputs[0].default_value = 0.0 if m_.get('solo') == st else 1.0
+                    if m_.node_tree and 'GUANCE' in m_.node_tree.nodes:
+                        m_.node_tree.nodes['GUANCE'].outputs[0].default_value = 0.0 if st == 'guance' else 1.0
                     if m_.node_tree and 'STRATO' in m_.node_tree.nodes:
                         m_.node_tree.nodes['STRATO'].outputs[0].default_value = 1.0 if st == 'b' else 0.0
                 rendi(f'{OUT}/{nome}-{alfa}-{i:02d}-{st}.png')
