@@ -1,0 +1,80 @@
+# Un personaggio per il gioco reso in parallelo: una macchina per ogni animazione e verso
+# (14 in tutto), poi i pezzi uniti e impacchettati nei fogli per strato. I fogli si scaricano
+# sul PC con figura-github.sh, che li converte in WebP nella cartella del gioco.
+name: Figura
+run-name: Figura ${{ inputs.nome }} (${{ inputs.genere }}, ${{ inputs.anims }}) ${{ inputs.extra }}
+on:
+  workflow_dispatch:
+    inputs:
+      genere:
+        description: maschio o femmina
+        default: maschio
+      nome:
+        description: nome dei fogli nel gioco (uomo, donna...)
+        default: uomo
+      anims:
+        description: animazioni
+        default: cammina fermo siede seduto
+      extra:
+        description: variabili in più per strati.py, per esempio CAPELLI=3
+        default: ''
+jobs:
+  piano:
+    runs-on: ubuntu-latest
+    outputs:
+      pezzi: ${{ steps.p.outputs.pezzi }}
+    steps:
+      - id: p
+        env:
+          ANIMS: ${{ inputs.anims }}
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import json, os
+          V = {'cammina': [0, 45, 180, 225, 315], 'fermo': [0, 45, 180, 225, 315], 'siede': [0, 180], 'seduto': [0, 180]}
+          print('pezzi=' + json.dumps([{'anim': a, 'verso': v} for a in os.environ['ANIMS'].split() for v in V[a]]))
+          PY
+  rendi:
+    needs: piano
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        pezzo: ${{ fromJSON(needs.piano.outputs.pezzi) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/azioni/blender
+      - name: Rende ${{ matrix.pezzo.anim }} ${{ matrix.pezzo.verso }}
+        env:
+          GENERE: ${{ inputs.genere }}
+          SOLO: ${{ matrix.pezzo.anim }}
+          VERSI: ${{ matrix.pezzo.verso }}
+          EXTRA: ${{ inputs.extra }}
+        run: |
+          env $EXTRA blender -b --python blender/completa/strati.py -- "$PWD/pezzo" > rendi.log 2>&1 || { tail -50 rendi.log; exit 1; }
+          grep -E "VERSO|FATTO|FINE" rendi.log
+          grep -q FINE rendi.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pezzo-${{ matrix.pezzo.anim }}-${{ matrix.pezzo.verso }}
+          path: pezzo
+          retention-days: 3
+  unisci:
+    needs: rendi
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/azioni/blender
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pezzo-*
+          path: pezzi
+      - name: Unisce e impacchetta
+        run: |
+          python3 blender/unisci.py pezzi unito
+          blender -b --python blender/completa/impacchetta.py -- "$PWD/unito" "$PWD/fogli" "${{ inputs.nome }}" > impacchetta.log 2>&1 || { tail -50 impacchetta.log; exit 1; }
+          ls -la fogli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: figura-${{ inputs.nome }}
+          path: fogli
+          retention-days: 14
