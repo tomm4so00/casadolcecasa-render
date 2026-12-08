@@ -30,6 +30,20 @@ for f in "$D"/*.png; do
   $FF -y -loglevel error -i "$f" -c:v libwebp -quality 85 "$P/$b.webp"
 done
 cp "$D"/*.json "$P/"
+# l'indice dei pezzi che ci sono, per figura: il gioco non aspetta quelli che mancano
+python - "$P" <<'PY'
+import glob, json, os, sys
+d = sys.argv[1]
+ix = {}
+for f in sorted(glob.glob(os.path.join(d, '*.json'))):
+    n = os.path.basename(f)[:-5]
+    if n == 'indice':
+        continue
+    fig, pezzo = n.split('-', 1)
+    ix.setdefault(fig, []).append(pezzo)
+json.dump(ix, open(os.path.join(d, 'indice.json'), 'w'), separators=(',', ':'))
+print('INDICE', {k: len(v) for k, v in ix.items()})
+PY
 ls "$D"/*.json | sed 's|.*/||; s|\.json$||' | tr '\n' ' '
 echo
 echo PEZZI PRONTI
