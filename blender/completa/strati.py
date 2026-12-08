@@ -29,6 +29,11 @@ LARG, ALT = 176, 272
 GENERE = os.environ.get('GENERE', 'femmina')
 # caschetto per la donna (finisce al mento, segue la testa senza simulare le ciocche), corti per l'uomo
 CAPELLI = int(os.environ.get('CAPELLI', '6' if GENERE == 'femmina' else '0'))
+# PEZZO: si rende un pezzo solo, per il personaggio componibile del gioco: 'corpo' (pelle e viso,
+# senza buchi: i capi gli vanno sopra), 'capelli-<0-8>' o un capo del registro (personaggi/capi.py)
+PEZZO = os.environ.get('PEZZO')
+if PEZZO and PEZZO.startswith('capelli-'):
+    CAPELLI = int(PEZZO.split('-')[1])
 NEUTRO = '#d9d9d9'  # i vestiti si rendono chiari e senza colore: lo dà il gioco
 
 # animazione: (nome Quaternius, fotogrammi presi, versi α)
@@ -91,6 +96,27 @@ STRATI = {
     'scarpe': strati_v['scarpe'],
 }
 tutti = [o for v in STRATI.values() for o in v]
+if PEZZO:
+    import capi
+
+    viso_ = STRATI['viso']
+    maschere = [m for m in corpo.modifiers if m.type == 'MASK' and m.name.startswith('Delete.')]
+    tenere = []
+    if PEZZO == 'corpo':
+        STRATI, fermi = {'corpo': [corpo], 'viso': viso_}, []
+    elif PEZZO.startswith('capelli-'):
+        # i capelli dietro le spalle li nasconde la maglietta di partenza (aderente come quasi tutte)
+        STRATI, fermi = {'capelli': capelli}, [corpo] + viso_ + strati_v['maglietta']
+    else:
+        STRATI, tenere = capi.capo(PEZZO, corpo, arm, GENERE, strati_v)
+        fermi = [corpo] + viso_
+    for m in maschere:
+        m.show_render = m.show_viewport = m.name in tenere
+    tutti = list({o for v in STRATI.values() for o in v} | set(fermi))
+    for o in bpy.data.objects:
+        if o.type in ('MESH', 'CURVES', 'CURVE'):
+            o.hide_render = o not in tutti
+    print('PEZZO', PEZZO, {k_: [o.name for o in v] for k_, v in STRATI.items()}, 'fermi', [o.name for o in fermi], 'maschere', tenere)
 print('STRATI', {k_: [o.name for o in v] for k_, v in STRATI.items()})
 
 # le animazioni Quaternius sul corpo MakeHuman
@@ -114,7 +140,7 @@ mappa['Root'] = 'root'
 CAVIGLIA = min((arm.matrix_world @ arm.data.bones[f'foot_{l}'].head_local).z for l in 'lr')
 
 ancora = None
-dati = {'scala': S, 'cella': [LARG, ALT], 'strati': list(STRATI), 'anim': {}}
+dati = {'scala': S, 'cella': [LARG, ALT], 'strati': list(STRATI), 'anim': {}, 'pezzo': PEZZO}
 t0 = time.time()
 n_rese = 0
 

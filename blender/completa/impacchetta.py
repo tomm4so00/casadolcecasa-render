@@ -10,7 +10,8 @@ src, dst, nome = sys.argv[sys.argv.index('--') + 1 :][:3]
 os.makedirs(dst, exist_ok=True)
 D = json.load(open(f'{src}/strati.json'))
 W, H = D['cella']
-TINTI = {'corpo', 'capelli', 'maglietta', 'pantaloni', 'scarpe'}
+# il gioco tinge tutto tranne il viso (occhi, sopracciglia) e gli strati «n» dei capi (fibbie, lenti)
+TINTI = {st for st in D['strati'] if st not in ('viso', 'n')}
 LARGO = 2048
 MARGINE = 4  # spazio per il contorno che il gioco aggiunge attorno alla figura
 

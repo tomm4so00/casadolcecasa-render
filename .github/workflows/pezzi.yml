@@ -1,0 +1,91 @@
+# I pezzi del personaggio componibile (corpo, acconciature, capi) resi in parallelo: una macchina per
+# pezzo e animazione, poi ogni pezzo unito e impacchettato nel suo foglio. figura-pezzi.sh li scarica
+# e li mette in WebP nella cartella del gioco.
+name: Pezzi
+run-name: Pezzi ${{ inputs.figura }} — ${{ inputs.pezzi }}
+on:
+  workflow_dispatch:
+    inputs:
+      genere:
+        description: maschio o femmina
+        default: maschio
+      figura:
+        description: nome della figura nel gioco (uomo, donna)
+        default: uomo
+      pezzi:
+        description: pezzi separati da spazi (corpo, capelli-0, top-plain…)
+        default: corpo
+      anims:
+        description: animazioni
+        default: cammina fermo siede seduto
+jobs:
+  piano:
+    runs-on: ubuntu-latest
+    outputs:
+      lavori: ${{ steps.p.outputs.lavori }}
+    steps:
+      - id: p
+        env:
+          PEZZI: ${{ inputs.pezzi }}
+          ANIMS: ${{ inputs.anims }}
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'PY'
+          import json, os
+          print('lavori=' + json.dumps([{'pezzo': p, 'anim': a} for p in os.environ['PEZZI'].split() for a in os.environ['ANIMS'].split()]))
+          PY
+  rendi:
+    needs: piano
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        lavoro: ${{ fromJSON(needs.piano.outputs.lavori) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/azioni/blender
+      - name: Rende ${{ matrix.lavoro.pezzo }} ${{ matrix.lavoro.anim }}
+        env:
+          GENERE: ${{ inputs.genere }}
+          PEZZO: ${{ matrix.lavoro.pezzo }}
+          SOLO: ${{ matrix.lavoro.anim }}
+        run: |
+          blender -b --python blender/completa/strati.py -- "$PWD/pezzo" > rendi.log 2>&1 || { tail -60 rendi.log; exit 1; }
+          grep -E "^PEZZO|FATTO|FINE" rendi.log | cut -c1-300
+          grep -q FINE rendi.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pz__${{ matrix.lavoro.pezzo }}__${{ matrix.lavoro.anim }}
+          path: pezzo
+          retention-days: 3
+  unisci:
+    needs: rendi
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/azioni/blender
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: pz__*
+          path: pezzi
+      - name: Unisce e impacchetta ogni pezzo
+        env:
+          PEZZI: ${{ inputs.pezzi }}
+          ANIMS: ${{ inputs.anims }}
+          FIGURA: ${{ inputs.figura }}
+        run: |
+          mkdir -p fogli
+          for p in $PEZZI; do
+            n=$(ls -d pezzi/pz__${p}__* 2>/dev/null | wc -l)
+            if [ "$n" != "$(echo $ANIMS | wc -w)" ]; then echo "MANCA $p ($n)"; continue; fi
+            rm -rf tmp && mkdir tmp && cp -r pezzi/pz__${p}__* tmp/
+            python3 blender/unisci.py tmp "unito-$p"
+            blender -b --python blender/completa/impacchetta.py -- "$PWD/unito-$p" "$PWD/fogli" "$FIGURA-$p" > imp.log 2>&1 || { tail -40 imp.log; echo "ERRORE $p"; continue; }
+            echo "PRONTO $p"
+          done
+          ls fogli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pezzi-${{ inputs.figura }}
+          path: fogli
+          retention-days: 14
