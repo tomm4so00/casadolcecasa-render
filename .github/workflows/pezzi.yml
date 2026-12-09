@@ -17,7 +17,7 @@ on:
         default: corpo
       anims:
         description: animazioni
-        default: cammina fermo siede seduto
+        default: cammina fermo siede seduto pugno sviene
 jobs:
   piano:
     runs-on: ubuntu-latest
