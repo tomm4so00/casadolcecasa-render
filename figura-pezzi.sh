@@ -15,7 +15,7 @@ git add -A
 git diff --cached --quiet || git commit -qm "Script di Blender aggiornati"
 git push -q origin main
 PRIMA=$("$GH" run list --workflow pezzi.yml -L1 --json databaseId -q '.[0].databaseId' 2>/dev/null || true)
-"$GH" workflow run pezzi.yml -f genere="$GENERE" -f figura="$FIG" -f pezzi="$PEZZI" -f anims="${ANIMS:-cammina fermo siede seduto}"
+"$GH" workflow run pezzi.yml -f genere="$GENERE" -f figura="$FIG" -f pezzi="$PEZZI" -f anims="${ANIMS:-cammina fermo siede seduto pugno sviene}" -f suffisso="${SUFFISSO:-}"
 RUN=$PRIMA
 while [ "$RUN" = "$PRIMA" ]; do sleep 3; RUN=$("$GH" run list --workflow pezzi.yml -L1 --json databaseId -q '.[0].databaseId'); done
 echo "GIRO $RUN: https://github.com/tomm4so00/casadolcecasa-render/actions/runs/$RUN"

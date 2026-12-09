@@ -58,6 +58,10 @@ ANIM = {
     'pugno': ('Punch_Jab', 6, CAMMINA, False, 0.45),
     # svenire: da in piedi a terra (il gioco va avanti e indietro, anche per rialzarsi)
     'sviene': ('Death01', 8, CAMMINA, False),
+    # con la valigia in mano (l'arrivo): il braccio destro giù, la valigia è un pezzo a sé che segue
+    # la mano. Fogli a parte (<pezzo>~valigia): SOLO=valigia,valigiaferma
+    'valigia': ('Walk_Loop', 12, CAMMINA, True),
+    'valigiaferma': ('Idle_Loop', 4, CAMMINA, True),
 }
 if os.environ.get('SOLO'):
     ANIM = {k_: v for k_, v in ANIM.items() if k_ in os.environ['SOLO'].split(',')}
@@ -138,6 +142,7 @@ def solo_in(m, nome):
     m['solo'] = nome
 
 
+VALIGIA = None  # la valigia (PEZZO=valigia…), messa nella mano a ogni fotogramma
 if PEZZO:
     import capi
 
@@ -186,6 +191,44 @@ if PEZZO:
         sopr = [o_ for o_ in viso_ if 'eyebrow' in o_.name]
         STRATI = {'corpo': [corpo], 'labbra': [corpo], 'sopracciglia': sopr, 'viso': [o_ for o_ in viso_ if o_ not in sopr]}
         fermi = []
+    elif PEZZO in ('valigia', 'valigia-viaggio'):
+        # la valigia dell'arrivo (marrone) o quella da viaggio (blu con gli adesivi), tenuta per il
+        # manico: lunga 22, spessa 8, alta 16; l'origine è il manico, la si mette sulla mano a ogni
+        # fotogramma (sposta_valigia)
+        import bmesh as bm_
+        from comune import scatola, materiale
+        viaggio = PEZZO == 'valigia-viaggio'
+        guscio = materiale('valigia', '#2f6fb3' if viaggio else '#8a5a35', rugosita=0.45)
+        bordo = materiale('bordo', '#c8cdd0' if viaggio else '#4a2f1c', rugosita=0.4, metallo=0.6 if viaggio else 0.0)
+        pezzi_v = [scatola('valigia', 0, 0, -19, 22, 8, 16, guscio, smusso=1.4)]
+        for sx in (-1, 1):
+            for sz in (-18.2, -4.8):
+                pezzi_v.append(scatola('angolo', sx * 10.2, 0, sz, 2.2, 8.4, 1.6, bordo, smusso=0.5))
+        pezzi_v.append(scatola('cerniera', 0, 0, -11.4, 22.2, 8.2, 0.5, bordo, smusso=0.2))
+        pezzi_v.append(scatola('manico', 0, 0, -3, 7, 1.6, 1.6, materiale('manico', '#2b2b2b', rugosita=0.6), smusso=0.6))
+        for sx in (-3, 3):
+            pezzi_v.append(scatola('attacco', sx, 0, -3.4, 1.2, 1.4, 1.2, bordo, smusso=0.3))
+        if viaggio:
+            import random as rnd_
+            r_ = rnd_.Random(5)
+            for k, col in enumerate(('#f2c94c', '#e8604c', '#ffffff', '#9bc47a', '#f39c12')):
+                for sy in (-1, 1):
+                    pezzi_v.append(scatola('adesivo', r_.uniform(-7, 7), sy * 4.05, -16 + r_.uniform(0, 9), 3.4, 0.2, 2.6, materiale('a%d' % k, col, rugosita=0.6), smusso=0.2))
+        bpy.ops.object.select_all(action='DESELECT')
+        for o_ in pezzi_v:
+            o_.select_set(True)
+        bpy.context.view_layer.objects.active = pezzi_v[0]
+        # applica smussi e unisce: un oggetto solo, con l'origine sul manico
+        for o_ in pezzi_v:
+            bpy.context.view_layer.objects.active = o_
+            for md in list(o_.modifiers):
+                bpy.ops.object.modifier_apply(modifier=md.name)
+        bpy.context.view_layer.objects.active = pezzi_v[0]
+        bpy.ops.object.join()
+        VALIGIA = pezzi_v[0]
+        bpy.context.scene.cursor.location = (0, 0, 0)
+        bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+        STRATI, fermi = {'n': [VALIGIA]}, [corpo] + viso_
     elif PEZZO.startswith('capelli-'):
         # i capelli dietro le spalle li nasconde la maglietta di partenza (aderente come quasi tutte)
         STRATI, fermi = {'capelli': capelli}, [corpo] + viso_ + strati_v['maglietta']
@@ -318,6 +361,47 @@ def _dentro(pts, bvh, idx):
             spinta += nor * (VESTITI - sd)
             n += 1
     return spinta, n
+
+
+def braccio_giu(l='r'):
+    """Con la valigia: il braccio pende dritto lungo il fianco, appena fuori (il gomito non si
+    piega), qualunque cosa facesse l'animazione."""
+    mw = arm.matrix_world
+    inv = mw.to_3x3().inverted()
+    fuori = (mw @ arm.pose.bones[f'upperarm_{l}'].head) - (mw @ arm.pose.bones['spine_03'].head)
+    fuori.z = 0
+    giu = (Vector((0, 0, -1)) + fuori.normalized() * 0.12).normalized()
+    for osso, fine in ((f'upperarm_{l}', f'lowerarm_{l}'), (f'lowerarm_{l}', f'hand_{l}')):
+        pb_ = arm.pose.bones[osso]
+        a_, b_ = mw @ pb_.head, mw @ arm.pose.bones[fine].head
+        q = (b_ - a_).rotation_difference(giu)
+        R = (inv @ q.to_matrix() @ mw.to_3x3()).to_4x4()
+        h = pb_.head.copy()
+        pb_.matrix = Matrix.Translation(h) @ R @ Matrix.Translation(-h) @ pb_.matrix
+        pb_.keyframe_insert('rotation_quaternion', frame=bpy.context.scene.frame_current)
+        bpy.context.view_layer.update()
+
+
+_davanti_bacino = None
+
+
+def sposta_valigia(l='r'):
+    """La valigia per il manico nella mano, il lato lungo nel verso del passo."""
+    global _davanti_bacino
+    if VALIGIA is None:
+        return
+    mw = arm.matrix_world
+    if _davanti_bacino is None:
+        _davanti_bacino = (arm.data.bones['pelvis'].matrix_local.to_3x3().inverted() @ Vector((0, -1, 0))).normalized()
+    av = mw.to_3x3() @ (arm.pose.bones['pelvis'].matrix.to_3x3() @ _davanti_bacino)
+    av.z = 0
+    av = av.normalized() if av.length > 1e-6 else Vector((0, -1, 0))
+    mano = mw @ arm.pose.bones[f'hand_{l}'].head
+    # la mano stringe il manico un po' sotto il polso
+    VALIGIA.matrix_world = Matrix.Translation(mano + Vector((0, 0, -1.6))) @ Matrix.Rotation(math.atan2(av.y, av.x), 4, 'Z')
+    bpy.context.view_layer.update()
+
+
 
 
 def correggi_braccia(max_passi=24):
@@ -584,7 +668,7 @@ for nome, (az, n, versi, ciclo, *quanto) in ANIM.items():
                     mw_ = arm.matrix_world
                     pw = gioco(sum(((mw_ @ arm.pose.bones[f'foot_{l}'].head) for l in 'lr'), Vector()) / 2)
                     info['bacino'][alfa] = [round(pw[0], 2), round(pw[1], 2), 0.0]
-            if nome in ('fermo', 'cammina', 'pugno'):
+            if nome in ('fermo', 'cammina', 'pugno', 'valigia', 'valigiaferma'):
                 # le spalle curve in avanti delle animazioni: la schiena alta si raddrizza a metà
                 dritto('spine_03', 0.5)
                 testa_dritta()
@@ -602,9 +686,13 @@ for nome, (az, n, versi, ciclo, *quanto) in ANIM.items():
                 piedi = min((arm.matrix_world @ arm.pose.bones[f'foot_{l}'].head).z for l in 'lr')
                 arm.location.z = CAVIGLIA - piedi
                 bpy.context.view_layer.update()
+            if nome in ('valigia', 'valigiaferma'):
+                braccio_giu('r')
             giri = correggi_braccia()
             if giri:
                 print('BRACCIA', nome, alfa, i, giri)
+            if nome in ('valigia', 'valigiaferma'):
+                sposta_valigia('r')
             if i == n - 1 and nome == 'sviene':
                 # dove finisce la testa, a terra: il gioco ci fa girare le stelline
                 tw = gioco(arm.matrix_world @ arm.pose.bones['head'].head)
