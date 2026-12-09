@@ -25,7 +25,8 @@ PROVA = len(a) > 1 and a[1] == 'prova'
 os.makedirs(OUT, exist_ok=True)
 
 S = 3.2  # pixel per unità del gioco: il doppio della scala del telefono (1,6)
-LARG, ALT = 176, 272
+# largo abbastanza anche per chi è sdraiato in diagonale (svenire); i fogli si ritagliano lo stesso
+LARG, ALT = 240, 272
 # i pezzi della testa (corpo col viso, capelli, cappelli, occhiali) più fitti: il viso deve leggersi
 # bene anche sui telefoni con lo schermo denso (le espressioni)
 _P = os.environ.get('PEZZO') or ''
@@ -53,6 +54,10 @@ ANIM = {
     'fermo': ('Idle_Loop', 4, CAMMINA, True),
     'siede': ('Sitting_Enter', 6, SEDUTO, False),
     'seduto': ('Sitting_Idle_Loop', 6, SEDUTO, True),
+    # il pugno: dalla carica al braccio teso (la prima metà del Jab), il gioco sceglie il fotogramma
+    'pugno': ('Punch_Jab', 6, CAMMINA, False, 0.45),
+    # svenire: da in piedi a terra (il gioco va avanti e indietro, anche per rialzarsi)
+    'sviene': ('Death01', 8, CAMMINA, False),
 }
 if os.environ.get('SOLO'):
     ANIM = {k_: v for k_, v in ANIM.items() if k_ in os.environ['SOLO'].split(',')}
@@ -216,7 +221,7 @@ mappa['Root'] = 'root'
 # quanto sta alta la caviglia da terra, in piedi (a riposo)
 CAVIGLIA = min((arm.matrix_world @ arm.data.bones[f'foot_{l}'].head_local).z for l in 'lr')
 
-ancora = None
+ancora = punto_px((0, 0, 0))  # il punto a terra nel riquadro normale
 dati = {'scala': S, 'cella': [LARG, ALT], 'strati': list(STRATI), 'anim': {}, 'pezzo': PEZZO}
 t0 = time.time()
 n_rese = 0
@@ -447,7 +452,7 @@ def testa_dritta(quanto=0.85, mento=None):
 
 SOLO_VERSI = [int(x) for x in os.environ['VERSI'].split(',')] if os.environ.get('VERSI') else None
 
-for nome, (az, n, versi, ciclo) in ANIM.items():
+for nome, (az, n, versi, ciclo, *quanto) in ANIM.items():
     arm.rotation_euler.z = 0
     act = trasferisci(src, arm, bpy.data.actions[az], 'mh_' + az, mappa)
     v0 = verso(arm, act, 0.5 if ciclo else 0.0)
@@ -464,6 +469,9 @@ for nome, (az, n, versi, ciclo) in ANIM.items():
     print('VERSO', nome, round(math.degrees(v0), 1))
     arm.animation_data.action = act
     f0, f1 = act.frame_range
+    if quanto:
+        # solo una parte dell'azione (il pugno fino al braccio teso)
+        f1 = f0 + (f1 - f0) * quanto[0]
     # il passo resta sul posto: si toglie lo spostamento medio del bacino lungo il ciclo
     pb = arm.pose.bones['pelvis']
     if PROVA:
@@ -473,7 +481,16 @@ for nome, (az, n, versi, ciclo) in ANIM.items():
         n = int(os.environ['N'])
     if SOLO_VERSI:
         versi = [v_ for v_ in versi if v_ in SOLO_VERSI]
-    info = {'n': n, 'versi': versi, 'ciclo': ciclo, 'bacino': {}}
+    info = {'n': n, 'versi': versi, 'ciclo': ciclo, 'bacino': {}, 'testa': {}}
+    # chi sviene, fra in piedi e a terra, occupa più spazio: un riquadro suo, più grande, coi pixel
+    # della stessa grandezza (la scala ortografica va col lato più lungo) e il suo punto a terra
+    res0 = (s.render.resolution_x, s.render.resolution_y, cam.data.ortho_scale)
+    if nome == 'sviene':
+        s.render.resolution_x, s.render.resolution_y = int(LARG * 1.6), int(ALT * 1.3)
+        cam.data.ortho_scale = res0[2] * max(s.render.resolution_x, s.render.resolution_y) / max(res0[0], res0[1])
+        bpy.context.view_layer.update()
+        info['cella'] = [s.render.resolution_x, s.render.resolution_y]
+        info['ancora'] = list(punto_px((0, 0, 0)))
     for alfa in versi:
         arm.rotation_euler.z = math.radians(-alfa) - v0
         arm.location.x = arm.location.y = 0
@@ -483,8 +500,6 @@ for nome, (az, n, versi, ciclo) in ANIM.items():
             t = i / n if ciclo else i / max(1, n - 1)
             s.frame_set(int(round(f0 + (f1 - f0) * t)))
             bpy.context.view_layer.update()
-            if ancora is None:
-                ancora = punto_px((0, 0, 0))
             # seduti: i piedi restano a terra (le animazioni Quaternius scendono sotto il pavimento)
             arm.location.z = 0
             if nome in ('seduto', 'siede'):
@@ -510,7 +525,46 @@ for nome, (az, n, versi, ciclo) in ANIM.items():
                         bpy.context.view_layer.update()
                 arm.location.x, arm.location.y = centra
                 bpy.context.view_layer.update()
-            if nome in ('fermo', 'cammina'):
+            if nome == 'sviene':
+                # a terra la figura usciva dal riquadro: si centra fra testa e piedi dell'ultimo
+                # fotogramma (uguale per tutto il verso); il gioco la rimette a posto coi piedi
+                # dell'inizio (in «bacino», come per le sedute)
+                if centra is None:
+                    # i punti estremi in piedi (primo fotogramma) e a terra (ultimo), sullo schermo
+                    estremi = []
+                    for fr_ in (f0, f1):
+                        s.frame_set(int(fr_))
+                        bpy.context.view_layer.update()
+                        mw_ = arm.matrix_world
+                        ossa = ['head', 'foot_l', 'foot_r', 'hand_l', 'hand_r']
+                        for o_ in ossa:
+                            estremi.append(Vector(gioco(mw_ @ arm.pose.bones[o_].head)))
+                        estremi.append(Vector(gioco(mw_ @ arm.pose.bones['head'].head)) + Vector((0, 0, 12)))
+                    px_ = [Vector(punto_px(tuple(e))) for e in estremi]
+                    c_ = Vector(((min(v.x for v in px_) + max(v.x for v in px_)) / 2, (min(v.y for v in px_) + max(v.y for v in px_)) / 2))
+                    # lo spostamento a terra che porta quel rettangolo al centro del riquadro (dal
+                    # punto a terra, che sta in basso, la figura sdraiata usciva)
+                    o0 = Vector(punto_px((0, 0, 0)))
+                    jx = Vector(punto_px((1, 0, 0))) - o0
+                    jy = Vector(punto_px((0, 1, 0))) - o0
+                    voluto = Vector((s.render.resolution_x / 2, s.render.resolution_y / 2)) - c_
+                    det = jx.x * jy.y - jx.y * jy.x
+                    dx = (voluto.x * jy.y - voluto.y * jy.x) / det
+                    dy = (jx.x * voluto.y - jx.y * voluto.x) / det
+                    sh = g(dx, dy, 0) - g(0, 0, 0)
+                    centra = Vector((sh.x, sh.y))
+                    print('SVIENE', alfa, [tuple(round(c, 1) for c in v) for v in px_], tuple(round(c, 1) for c in c_), round(dx, 1), round(dy, 1))
+                    s.frame_set(int(round(f0 + (f1 - f0) * t)))
+                    bpy.context.view_layer.update()
+                    s.frame_set(int(round(f0 + (f1 - f0) * t)))
+                    bpy.context.view_layer.update()
+                arm.location.x, arm.location.y = centra
+                bpy.context.view_layer.update()
+                if i == 0:
+                    mw_ = arm.matrix_world
+                    pw = gioco(sum(((mw_ @ arm.pose.bones[f'foot_{l}'].head) for l in 'lr'), Vector()) / 2)
+                    info['bacino'][alfa] = [round(pw[0], 2), round(pw[1], 2), 0.0]
+            if nome in ('fermo', 'cammina', 'pugno'):
                 # le spalle curve in avanti delle animazioni: la schiena alta si raddrizza a metà
                 dritto('spine_03', 0.5)
                 testa_dritta()
@@ -531,6 +585,10 @@ for nome, (az, n, versi, ciclo) in ANIM.items():
             giri = correggi_braccia()
             if giri:
                 print('BRACCIA', nome, alfa, i, giri)
+            if i == n - 1 and nome == 'sviene':
+                # dove finisce la testa, a terra: il gioco ci fa girare le stelline
+                tw = gioco(arm.matrix_world @ arm.pose.bones['head'].head)
+                info['testa'][alfa] = [round(tw[0], 2), round(tw[1], 2), round(tw[2], 2)]
             if i == n - 1 and nome in ('seduto', 'siede'):
                 # dove sta il bacino (nel gioco va sopra la seduta)
                 bw = gioco(arm.matrix_world @ pb.head)
@@ -550,6 +608,7 @@ for nome, (az, n, versi, ciclo) in ANIM.items():
                 n_rese += 1
         print('FATTO', nome, alfa, n_rese, round(time.time() - t0))
     dati['anim'][nome] = info
+    s.render.resolution_x, s.render.resolution_y, cam.data.ortho_scale = res0
 
 dati['ancora'] = [round(ancora[0], 2), round(ancora[1], 2)]
 with open(f'{OUT}/strati.json', 'w') as f:

@@ -16,7 +16,7 @@ LARGO = 2048
 MARGINE = 4  # spazio per il contorno che il gioco aggiunge attorno alla figura
 
 
-def leggi(p):
+def leggi(p, W=W, H=H):
     im = bpy.data.images.load(p)
     a = np.empty(W * H * 4, dtype=np.float32)
     im.pixels.foreach_get(a)
@@ -33,24 +33,27 @@ for an, info in D['anim'].items():
 px = {}
 rett = []
 for an, v, i in fotogrammi:
-    strati = {st: leggi(f'{src}/{an}-{v}-{i:02d}-{st}.png') for st in D['strati']}
+    # un'animazione può avere un riquadro suo, col suo punto a terra (svenire)
+    Wa, Ha = D['anim'][an].get('cella', (W, H))
+    axa, aya = D['anim'][an].get('ancora', D['ancora'])
+    strati = {st: leggi(f'{src}/{an}-{v}-{i:02d}-{st}.png', Wa, Ha) for st in D['strati']}
     alfa = sum(s[..., 3] for s in strati.values())
     ys, xs = np.nonzero(alfa > 0.004)
     if xs.size:
-        x0, x1 = max(0, xs.min() - MARGINE), min(W, xs.max() + 1 + MARGINE)
-        y0, y1 = max(0, ys.min() - MARGINE), min(H, ys.max() + 1 + MARGINE)
+        x0, x1 = max(0, xs.min() - MARGINE), min(Wa, xs.max() + 1 + MARGINE)
+        y0, y1 = max(0, ys.min() - MARGINE), min(Ha, ys.max() + 1 + MARGINE)
     else:
         # il pezzo non si vede da qui (la cravatta da dietro): un pixel trasparente sul punto a terra
-        ax, ay = min(W - 1, int(D['ancora'][0])), min(H - 1, int(D['ancora'][1]))
+        ax, ay = min(Wa - 1, int(axa)), min(Ha - 1, int(aya))
         x0, x1, y0, y1 = ax, ax + 1, ay, ay + 1
     px[(an, v, i)] = {st: s[y0:y1, x0:x1] for st, s in strati.items()}
-    rett.append([(an, v, i), int(x0), int(y0), int(x1 - x0), int(y1 - y0)])
+    rett.append([(an, v, i), int(x0), int(y0), int(x1 - x0), int(y1 - y0), axa, aya])
 
 # scaffali: i fotogrammi in fila, dal più alto
 ordine = sorted(rett, key=lambda r: -r[4])
 x = y = alt_riga = 0
 pos = {}
-for k, x0, y0, w, h in ordine:
+for k, x0, y0, w, h, *_ in ordine:
     if x + w > LARGO:
         x, y = 0, y + alt_riga
         alt_riga = 0
@@ -72,7 +75,9 @@ ax, ay = D['ancora']
 uscita = {'scala': D['scala'], 'strati': D['strati'], 'tinti': sorted(TINTI), 'foglio': [LARGO, ALTO], 'anim': {}}
 for an, info in D['anim'].items():
     uscita['anim'][an] = {'n': info['n'], 'versi': info['versi'], 'ciclo': info['ciclo'], 'bacino': info['bacino'], 'f': {}}
-for k, x0, y0, w, h in rett:
+    if info.get('testa'):
+        uscita['anim'][an]['testa'] = info['testa']
+for k, x0, y0, w, h, ax, ay in rett:
     an, v, i = k
     sx, sy = pos[k]
     # rettangolo nel foglio e dove sta rispetto al punto a terra (in pixel del foglio)
@@ -80,7 +85,7 @@ for k, x0, y0, w, h in rett:
 
 for st in D['strati']:
     foglio = np.zeros((ALTO, LARGO, 4), dtype=np.float32)
-    for k, x0, y0, w, h in rett:
+    for k, x0, y0, w, h, *_ in rett:
         sx, sy = pos[k]
         a = px[k][st].copy()
         if st in TINTI:
