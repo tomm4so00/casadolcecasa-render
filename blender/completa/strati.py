@@ -392,6 +392,28 @@ def dritto(osso, quanto):
     bpy.context.view_layer.update()
 
 
+def mani_sulle_cosce(quanto=1.0):
+    """Seduti, le mani delle animazioni restano sospese sopra le ginocchia: ogni braccio gira dalla
+    spalla (il gomito resta piegato com'era) finché la mano non si posa a metà coscia, sopra."""
+    mw = arm.matrix_world
+    for l in 'lr':
+        pu = arm.pose.bones[f'upperarm_{l}']
+        sp = mw @ pu.head
+        mano = mw @ arm.pose.bones[f'hand_{l}'].head
+        coscia = (mw @ arm.pose.bones[f'thigh_{l}'].head).lerp(mw @ arm.pose.bones[f'calf_{l}'].head, 0.62)
+        meta = coscia + Vector((0, 0, 2.6))
+        v1, v2 = mano - sp, meta - sp
+        if v1.length < 1e-6 or v2.length < 1e-6:
+            continue
+        q = Quaternion().slerp(v1.rotation_difference(v2), quanto)
+        inv = mw.to_3x3().inverted()
+        R = (inv @ q.to_matrix() @ mw.to_3x3()).to_4x4()
+        h = pu.head.copy()
+        pu.matrix = Matrix.Translation(h) @ R @ Matrix.Translation(-h) @ pu.matrix
+        pu.keyframe_insert('rotation_quaternion', frame=bpy.context.scene.frame_current)
+        bpy.context.view_layer.update()
+
+
 MENTO = math.radians(float(os.environ.get('MENTO', '30')))
 _davanti_testa = None
 
@@ -492,6 +514,13 @@ for nome, (az, n, versi, ciclo) in ANIM.items():
                 # le spalle curve in avanti delle animazioni: la schiena alta si raddrizza a metà
                 dritto('spine_03', 0.5)
                 testa_dritta()
+            if nome in ('seduto', 'siede'):
+                # seduti la testa china e le mani sospese: testa su e mani posate sulle cosce (nel
+                # sedersi a poco a poco, così l'ultimo fotogramma è già la posa da seduti)
+                k_ = 1.0 if nome == 'seduto' else t
+                dritto('spine_03', 0.5 * k_)
+                testa_dritta(0.85 * k_)
+                mani_sulle_cosce(k_)
             if nome == 'fermo':
                 # l'uomo ha le anche più strette: i piedi un po' più larghi delle anche
                 stringi_gambe(1.15 if GENERE == 'femmina' else 1.4)
