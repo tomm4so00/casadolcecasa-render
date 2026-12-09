@@ -192,6 +192,26 @@ if PEZZO:
     else:
         STRATI, tenere = capi.capo(PEZZO, corpo, arm, GENERE, strati_v)
         fermi = [corpo] + viso_
+        # il dentro dei vestiti più scuro: da sdraiati, dall'orlo della maglia si vedeva un tubo
+        # vuoto dello stesso colore; così è l'ombra dentro la stoffa
+        fatti_ = set()
+        for o_ in {o for v in STRATI.values() for o in v}:
+            for m_ in (getattr(o_.data, 'materials', None) or []):
+                if not m_ or m_.name in fatti_ or not m_.node_tree or 'Principled BSDF' not in m_.node_tree.nodes:
+                    continue
+                fatti_.add(m_.name)
+                nt_ = m_.node_tree
+                bc = nt_.nodes['Principled BSDF'].inputs['Base Color']
+                geo = nt_.nodes.new('ShaderNodeNewGeometry')
+                mx_ = nt_.nodes.new('ShaderNodeMix')
+                mx_.data_type, mx_.blend_type = 'RGBA', 'MULTIPLY'
+                if bc.links:
+                    nt_.links.new(bc.links[0].from_socket, mx_.inputs[6])
+                else:
+                    mx_.inputs[6].default_value = bc.default_value
+                mx_.inputs[7].default_value = (0.3, 0.3, 0.3, 1)
+                nt_.links.new(geo.outputs['Backfacing'], mx_.inputs[0])
+                nt_.links.new(mx_.outputs[2], bc)
     for m in maschere:
         m.show_render = m.show_viewport = m.name in tenere
     tutti = list({o for v in STRATI.values() for o in v} | set(fermi))
