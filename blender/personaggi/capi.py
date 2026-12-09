@@ -69,12 +69,18 @@ def con_motivo(m):
     sh = out.inputs['Surface'].links[0].from_socket
     at = n.new('ShaderNodeAttribute')
     at.attribute_name = 'motivo'
+    # il confine netto a metà (fra due vertici di colore diverso), non una sfumatura lunga un lato
+    netto = n.new('ShaderNodeMapRange')
+    netto.inputs['From Min'].default_value = 0.42
+    netto.inputs['From Max'].default_value = 0.58
+    netto.clamp = True
+    L.new(at.outputs['Fac'], netto.inputs['Value'])
     st = n.new('ShaderNodeValue')
     st.name = 'STRATO'
     st.outputs[0].default_value = 0.0
     d = n.new('ShaderNodeMath')
     d.operation = 'SUBTRACT'
-    L.new(at.outputs['Fac'], d.inputs[0])
+    L.new(netto.outputs['Result'], d.inputs[0])
     L.new(st.outputs[0], d.inputs[1])
     a = n.new('ShaderNodeMath')
     a.operation = 'ABSOLUTE'
@@ -173,12 +179,32 @@ def sposta(o, f):
     o.data.update()
 
 
-def motivo(o, f):
-    """La maschera del disegno: f(p, n) → 0..1 per ogni vertice (p e n nel mondo, posa di partenza)."""
+def motivo(o, f, giri=3, lato_min=0.12):
+    """La maschera del disegno: f(p, n) → 0..1 per ogni vertice (p e n nel mondo, posa di partenza).
+    I lati a cavallo di due colori si dividono (giri volte, finché sono più lunghi di lato_min): il
+    confine, che il materiale rende netto a metà, segue il disegno e non gli scalini della stoffa."""
     mw = o.matrix_world
     rot = mw.to_3x3().normalized()
+
+    def valuta():
+        return [float(f(mw @ v.co, (rot @ v.normal).normalized())) for v in o.data.vertices]
+    vals = valuta()
+    sc = mw.to_scale()[0]
+    for _ in range(giri):
+        bm = bmesh.new()
+        bm.from_mesh(o.data)
+        bm.verts.ensure_lookup_table()
+        conf = [e for e in bm.edges
+                if abs(vals[e.verts[0].index] - vals[e.verts[1].index]) > 0.5 and e.calc_length() * sc > lato_min]
+        if not conf:
+            bm.free()
+            break
+        bmesh.ops.subdivide_edges(bm, edges=conf, cuts=1, use_grid_fill=True)
+        bm.to_mesh(o.data)
+        bm.free()
+        o.data.update()
+        vals = valuta()
     a = o.data.attributes.get('motivo') or o.data.attributes.new('motivo', 'FLOAT', 'POINT')
-    vals = [float(f(mw @ v.co, (rot @ v.normal).normalized())) for v in o.data.vertices]
     a.data.foreach_set('value', vals)
     o.data.update()
 
@@ -303,15 +329,33 @@ def estrudi_collo(o, zmin, alto, fuori):
     bordo = [e for e in bm.edges if e.is_boundary and all((mw @ v.co).z > zmin and abs((mw @ v.co).x) < 6 for v in e.verts)]
     vs = {v for e in bordo for v in e.verts}
     c = sum((mw @ v.co for v in vs), Vector()) / max(1, len(vs))
+    dentro = [mw @ v.co for v in vs]
     r = bmesh.ops.extrude_edge_only(bm, edges=bordo)
+    fuori_ = []
     for v in [g for g in r['geom'] if isinstance(g, bmesh.types.BMVert)]:
         p = mw @ v.co
         d = Vector((p.x - c.x, p.y - c.y, 0))
         d = d.normalized() if d.length > 1e-6 else Vector((0, -1, 0))
         v.co = mi @ (p + d * fuori + Vector((0, 0, alto)))
+        fuori_.append(mw @ v.co)
     bm.to_mesh(o.data)
     bm.free()
     o.data.update()
+    return dentro, fuori_
+
+
+def fra_i_giri(dentro, fuori):
+    """Il colletto aggiunto da estrudi_collo: i punti fra il giro dello scollo e quello nuovo."""
+    kd = []
+    for pts in (dentro, fuori):
+        k = KDTree(max(1, len(pts)))
+        for i, p in enumerate(pts):
+            k.insert(p, i)
+        k.balance()
+        kd.append(k)
+    largo = sum(((a - b).length for a, b in zip(dentro, fuori)), 0.0) / max(1, min(len(dentro), len(fuori)))
+    largo = max(largo, 0.5)
+    return lambda p: kd[0].find(p)[2] + kd[1].find(p)[2] < largo * 1.25
 
 
 def vicino_ai_bordi(o, zmin=-1e9):
@@ -432,8 +476,25 @@ def camicia(corpo):
     return o, 'Delete.male_casualsuit03'
 
 
+def infittisci_dove(o, dove, tagli=1, giri=1):
+    """Come infittisci, ma solo i lati coi due vertici dove(p): un taglio pulito senza appesantire il resto."""
+    mw = o.matrix_world
+    for _ in range(giri):
+        bm = bmesh.new()
+        bm.from_mesh(o.data)
+        ed = [e for e in bm.edges if all(dove(mw @ v.co) for v in e.verts)]
+        if ed:
+            bmesh.ops.subdivide_edges(bm, edges=ed, cuts=tagli, use_grid_fill=True)
+        bm.to_mesh(o.data)
+        bm.free()
+    o.data.update()
+
+
 def scollo_v(o, profondo=5.0, largo=3.0, ztop=57.5):
-    cancella(o, lambda p: p.y < -2 and p.z > ztop - profondo and abs(p.x) < largo * (p.z - (ztop - profondo)) / profondo)
+    # prima più fitta attorno alla V: il taglio segue le due linee e non gli scalini della stoffa
+    zb = ztop - profondo
+    infittisci_dove(o, lambda p: p.y < -1 and p.z > zb - 1.5 and abs(p.x) < largo * 1.6 + 1, tagli=1, giri=2)
+    cancella(o, lambda p: p.y < -2 and p.z > zb and abs(p.x) < largo * (p.z - zb) / profondo)
 
 
 def t_plain(corpo, arm, genere, sv):
@@ -488,26 +549,55 @@ def t_sweater(corpo, arm, genere, sv):
     return con_strati(o, treccia), [g]
 
 
+def attorno_al_braccio(arm):
+    """L'angolo di un punto attorno all'asse del braccio (ossa nella posa di partenza): 0 sul
+    davanti, pi/2 sul fuori. None lontano dalle braccia. Per le righe che corrono lungo le maniche."""
+    mw = arm.matrix_world
+    B = arm.data.bones
+    seg = []
+    for l in ('l', 'r'):
+        a, b, c = (mw @ B[n + '_' + l].head_local for n in ('upperarm', 'lowerarm', 'hand'))
+        seg += [(a, b), (b, c)]
+
+    def ang(p):
+        best = None
+        for a, b in seg:
+            ab = b - a
+            t = max(0.0, min(1.0, (p - a).dot(ab) / ab.length_squared))
+            q = a + ab * t
+            if best is None or (p - q).length < best[0]:
+                best = ((p - q).length, q, ab.normalized(), t)
+        d, q, ax, t = best
+        if d > 3.5 or t <= 0.0:
+            return None
+        r = p - q
+        r -= ax * r.dot(ax)
+        avanti = Vector((0, -1, 0)) - ax * (-ax.y)
+        fuori = Vector((1 if p.x > 0 else -1, 0, 0))
+        fuori -= ax * ax.dot(fuori)
+        return math.atan2(r.dot(fuori.normalized()), r.dot(avanti.normalized()))
+    return ang
+
+
 def t_sport(corpo, arm, genere, sv):
     o, g = maniche_lunghe(corpo)
     infittisci(o)
+    giro = attorno_al_braccio(corpo.parent or arm)
 
     def f(p, n):
-        lato = abs(p.x)
-        # due righe lungo il fuori delle maniche
-        if lato > 8.5:
-            return 1.0 if p.y > 0.6 and abs(p.y - 1.8) < 1.1 and ((p.y * 4) % 2) < 1.2 else 0.0
-        # due righe lungo i fianchi
-        if 6.4 < lato < 8.2 and abs(n.x) > 0.3:
-            return 1.0 if (lato % 0.9) < 0.45 else 0.0
+        # due righe lungo le maniche, fra il davanti e il fuori, dalla spalla al polso
+        if abs(p.x) > 7.5:
+            a = giro(p)
+            if a is not None:
+                return 1.0 if 0.62 < a < 0.9 or 1.08 < a < 1.36 else 0.0
         # la cerniera
         return 1.0 if davanti(n) and abs(p.x) < 0.22 else 0.0
     return con_strati(o, f), [g]
 
-
 def t_jersey(corpo, arm, genere, sv):
     o, g = maglietta(genere, sv)
     scollo_v(o, profondo=4.5, largo=2.8)
+    ripara_maschera(corpo, g, [o], d=0.8)  # nella V la pelle
     infittisci(o)
     d1 = cifra('1', -3.4, 43.6, 5.6)
     d0 = cifra('0', 0.4, 43.6, 5.6)
@@ -523,11 +613,11 @@ def t_jersey(corpo, arm, genere, sv):
 
 def t_polo(corpo, arm, genere, sv):
     o, g = maglietta(genere, sv)
-    estrudi_collo(o, 55.0, 0.7, 1.5)
+    colletto = fra_i_giri(*estrudi_collo(o, 55.0, 0.7, 1.5))
     infittisci(o)
 
     def f(p, n):
-        if p.z > 56.4 and abs(p.x) < 6.5:
+        if colletto(p):
             return 1.0  # il colletto
         if davanti(n) and abs(p.x) < 0.4 and 51 < p.z < 56:
             return 1.0  # l'abbottonatura
@@ -537,12 +627,14 @@ def t_polo(corpo, arm, genere, sv):
 
 def t_tank(corpo, arm, genere, sv):
     o, g = maglietta(genere, sv)
+    infittisci_dove(o, lambda p: abs(abs(p.x) - 7.0) < 1.5 and p.z < 58, tagli=1, giri=2)
     cancella(o, lambda p: abs(p.x) > 7.0 and p.z < 57)
-    ripara_maschera(corpo, g, [o])
     scollo_v(o, profondo=3.0, largo=3.6)
+    # dopo lo scollo: nella V si vede la pelle, non l'interno della schiena
+    ripara_maschera(corpo, g, [o], d=0.8)
     infittisci(o)
     d = vicino_ai_bordi(o, zmin=44)
-    return con_strati(o, lambda p, n: 1.0 if d(p) < 0.65 else 0.0), [g]
+    return con_strati(o, lambda p, n: 1.0 if d(p) < 0.55 else 0.0), [g]
 
 
 def t_plaid(corpo, arm, genere, sv):
@@ -775,8 +867,14 @@ def p_ripped(corpo, arm, genere, sv):
     o, g = jeans(genere, sv)
     # strappi sulle ginocchia e uno sulla coscia: la pelle si vede sotto
     buchi = [(4.6, 20.5, 1.5, 1.0), (-4.6, 21.5, 1.3, 0.8), (-4.4, 30.5, 1.0, 0.5)]
-    cancella(o, lambda p: p.y < -1 and any(((p.x - x) / rx) ** 2 + ((p.z - z) / rz) ** 2 < 1 for x, z, rx, rz in buchi))
-    ripara_maschera(corpo, g, [o], d=0.9)
+
+    def dentro(p, k=1.0):
+        return p.y < -1 and any(((p.x - x) / (rx * k)) ** 2 + ((p.z - z) / (rz * k)) ** 2 < 1 for x, z, rx, rz in buchi)
+    # più fitta attorno agli strappi: bordi tondi e non a scalini
+    infittisci_dove(o, lambda p: dentro(p, 1.8), tagli=1, giri=2)
+    cancella(o, dentro)
+    # la pelle sotto lo strappo si vede (la stoffa è vicina alla gamba: distanza piccola)
+    ripara_maschera(corpo, g, [o], d=0.35)
     return {'a': [o]}, [g]
 
 
@@ -950,7 +1048,7 @@ def sulla_testa(nome, bm, arm, m):
 
 def h_beanie(corpo, arm, genere, sv):
     T = testa(corpo)
-    zb = T.c.z + 0.05 * T.r.z
+    zb = T.c.z + 0.28 * T.r.z  # sopra le sopracciglia: il viso si deve leggere
     bm = bmesh.new()
     cupola(bm, T, zb + 1.4, gonfio=1.14, sopra=0.9)
     spessa(bm)
@@ -970,7 +1068,7 @@ def h_beanie(corpo, arm, genere, sv):
 
 def h_bandana(corpo, arm, genere, sv):
     T = testa(corpo)
-    zb = T.c.z + 0.25 * T.r.z
+    zb = T.c.z + 0.35 * T.r.z
     bm = bmesh.new()
     cupola(bm, T, zb, gonfio=1.09, sopra=0.35)
     spessa(bm, 0.2)
@@ -1008,18 +1106,18 @@ def tesa(bm, T, zb, rin, rout, kx=1.0, ky=1.0, piega=None, dy=0.0):
 
 def h_bucket(corpo, arm, genere, sv):
     T = testa(corpo)
-    zb = T.c.z + 0.3 * T.r.z
+    zb = T.c.z + 0.42 * T.r.z
     bm = bmesh.new()
     prof = [(1.0, zb), (0.97, zb + 2.0), (0.85, zb + 3.2), (0.02, zb + 3.4)]
     tornio(bm, prof, T.c.x, T.c.y, T.r.x * 1.13, T.r.y * 1.13, chiudi_su=True)
-    tornio(bm, [(1.0, zb), (1.45, zb - 1.0)], T.c.x, T.c.y, T.r.x * 1.13, T.r.y * 1.13)
+    tornio(bm, [(1.0, zb), (1.42, zb - 0.7)], T.c.x, T.c.y, T.r.x * 1.13, T.r.y * 1.13)
     spessa(bm, 0.22)
     return {'a': [sulla_testa('secchiello', bm, arm, neutra('paglia', rug=0.9))]}, []
 
 
 def berretto_visiera(corpo, arm, dietro):
     T = testa(corpo)
-    zb = T.c.z + 0.3 * T.r.z
+    zb = T.c.z + 0.42 * T.r.z
     bm = bmesh.new()
     cupola(bm, T, zb, gonfio=1.12, sopra=0.6)
     palla(bm, (T.c.x, T.c.y, T.c.z + T.r.z + 0.7), 0.35, seg=8)
@@ -1051,7 +1149,7 @@ def h_capback(corpo, arm, genere, sv):
 
 def h_chef(corpo, arm, genere, sv):
     T = testa(corpo)
-    zb = T.c.z + 0.3 * T.r.z
+    zb = T.c.z + 0.4 * T.r.z
     bm = bmesh.new()
     prof = [(1.0, zb), (1.0, zb + 2.2), (1.12, zb + 3.0), (1.32, zb + 5.0), (1.34, zb + 6.6), (1.1, zb + 7.6), (0.5, zb + 8.0), (0.02, zb + 8.05)]
     an = tornio(bm, prof, T.c.x, T.c.y, T.r.x * 1.1, T.r.y * 1.1, chiudi_su=True)
@@ -1081,7 +1179,7 @@ def h_tophat(corpo, arm, genere, sv):
 
 def cappello_tesa(corpo, arm, alto, r_tesa, piega, pizzico):
     T = testa(corpo)
-    zb = T.c.z + 0.4 * T.r.z
+    zb = T.c.z + 0.48 * T.r.z
     bm = bmesh.new()
     prof = [(1.0, zb), (0.98, zb + alto * 0.6), (0.9, zb + alto), (0.02, zb + alto - pizzico)]
     an = tornio(bm, prof, T.c.x, T.c.y, T.r.x * 1.1, T.r.y * 1.12, chiudi_su=True)
@@ -1122,7 +1220,7 @@ def h_party(corpo, arm, genere, sv):
 
 def h_santa(corpo, arm, genere, sv):
     T = testa(corpo)
-    zb = T.c.z + 0.35 * T.r.z
+    zb = T.c.z + 0.42 * T.r.z
     bm = bmesh.new()
     # il cono che si piega all'indietro e di lato
     prof = []
@@ -1466,9 +1564,16 @@ def n_scarf(corpo, arm, genere, sv):
     tornio(bm, [(1.0, 55.0), (1.12, 56.2), (1.0, 57.6)], 0, 0.2, 3.4, 3.3, seg=36)
     spessa(bm, 0.6)
     for sx, lung in ((-0.9, 9.0), (0.7, 7.0)):
-        c0 = petto(corpo, sx, 54.5, 1.2)
-        c1 = petto(corpo, sx * 1.3, 54.5 - lung, 1.0)
-        bmesh.ops.create_cube(bm, size=1.0, matrix=Matrix.Translation((c0 + c1) / 2) @ Matrix.Diagonal((1.8, 0.45, (c0 - c1).length, 1)))
+        # il lembo parte dal giro (sotto il collo) e scende appoggiato al petto, sopra la maglia:
+        # una fila di pezzi corti che seguono la curva, non un'asse dritta che entra nel petto
+        n = 6
+        # il primo punto sul giro stesso, davanti: così il lembo non si stacca dalla sciarpa
+        giro = Vector((sx, 0.2 - 3.3 * 1.12 * math.sqrt(max(0.0, 1 - (sx / 3.4) ** 2)) - 0.3, 55.4))
+        pts = [giro] + [petto(corpo, sx * (1 + 0.3 * k / n), 54.6 - (lung - 0.8) * (k - 1) / (n - 1), 1.5) for k in range(1, n + 1)]
+        for c0, c1 in zip(pts, pts[1:]):
+            d = c1 - c0
+            rot = Vector((0, 0, -1)).rotation_difference(d.normalized()).to_matrix().to_4x4()
+            bmesh.ops.create_cube(bm, size=1.0, matrix=Matrix.Translation((c0 + c1) / 2) @ rot @ Matrix.Diagonal((1.8, 0.45, d.length + 0.25, 1)))
     o = al_collo('sciarpa', bm, corpo, neutra('lana-s', rug=0.95))
     infittisci(o)
     return con_strati(o, lambda p, n: 1.0 if (p.z % 1.6) < 0.5 else 0.0), []
