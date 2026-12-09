@@ -866,16 +866,27 @@ def p_sequin(corpo, arm, genere, sv):
 def p_ripped(corpo, arm, genere, sv):
     o, g = jeans(genere, sv)
     # strappi sulle ginocchia e uno sulla coscia: la pelle si vede sotto
-    buchi = [(4.6, 20.5, 1.5, 1.0), (-4.6, 21.5, 1.3, 0.8), (-4.4, 30.5, 1.0, 0.5)]
+    # (lato della gamba, altezza, raggi): al centro della gamba vera a quell'altezza e sul suo
+    # davanti, che fra uomo e donna cambiano (a x e y fisse sulla donna finivano di lato)
+    pts = mondo(o)
+
+    def centro_gamba(lato, z):
+        vic = [p for p in pts if p.x * lato > 0.5 and abs(p.z - z) < 1.0]
+        if not vic:
+            return lato * 4.6, -1.0
+        return sum(p.x for p in vic) / len(vic), sum(p.y for p in vic) / len(vic)
+    buchi = []
+    for lato, z, rx, rz in ((1, 20.5, 1.5, 1.0), (-1, 21.5, 1.3, 0.8), (-1, 30.5, 1.0, 0.5)):
+        cx, cy = centro_gamba(lato, z)
+        buchi.append((cx, cy, z, rx, rz))
 
     def dentro(p, k=1.0):
-        return p.y < -1 and any(((p.x - x) / (rx * k)) ** 2 + ((p.z - z) / (rz * k)) ** 2 < 1 for x, z, rx, rz in buchi)
-    # più fitta attorno agli strappi: bordi tondi e non a scalini
-    infittisci_dove(o, lambda p: dentro(p, 1.8), tagli=1, giri=2)
-    cancella(o, dentro)
-    # la pelle sotto lo strappo si vede (la stoffa è vicina alla gamba: distanza piccola)
-    ripara_maschera(corpo, g, [o], d=0.35)
-    return {'a': [o]}, [g]
+        return any(p.y < cy - 0.4 and ((p.x - x) / (rx * k)) ** 2 + ((p.z - z) / (rz * k)) ** 2 < 1 for x, cy, z, rx, rz in buchi)
+    # gli strappi non sono buchi veri (sotto, fra stoffa e gamba, si vedeva il dentro scuro dei
+    # jeans): sono il secondo colore del capo, che il gioco tinge col colore della pelle
+    # più fitta attorno agli strappi: sul jeans largo della donna dentro non cadeva nessun vertice
+    infittisci_dove(o, lambda p: dentro(p, 1.8), tagli=1, giri=3)
+    return con_strati(o, lambda p, n: 1.0 if dentro(p) else 0.0), [g]
 
 
 def p_cargo(corpo, arm, genere, sv):
